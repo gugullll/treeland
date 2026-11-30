@@ -27,19 +27,12 @@ LockScreen::LockScreen(ILockScreen *impl, SurfaceContainer *parent, GreeterProxy
     : SurfaceContainer(parent)
     , m_impl(impl)
     , m_greeterProxy(greeterProxy)
-    , m_delayTimer(std::make_unique<QTimer>(new QTimer))
 {
-    connect(m_delayTimer.get(), &QTimer::timeout, this, &LockScreen::unlock);
-
-    m_delayTimer->setSingleShot(true);
-    // Display desktop animation after lock screen animation with a delay of 300ms
-    m_delayTimer->setInterval(300);
-
     // The global login view is lazily created when this container becomes
     // visible (locked) and destroyed when it hides (unlocked). Track the
     // output under the cursor so the login UI follows the mouse without
     // recomputing the output on every cursor motion.
-    connect(this, &QQuickItem::visibleChanged, this, &LockScreen::onLoginViewVisibleChanged);
+    connect(this, &QQuickItem::visibleChanged, this, &LockScreen::updateLoginView);
     connect(rootContainer(),
             &RootSurfaceContainer::cursorOutputChanged,
             this,
@@ -57,7 +50,7 @@ void LockScreen::lock()
         m_greeterProxy->lock();
 }
 
-void LockScreen::shutdown(WaylandServer::ShutdownMenuFocus focus)
+void LockScreen::toggleShutdownMenu(WaylandServer::ShutdownMenuFocus focus)
 {
     // ext_session_lock_v1 does not support shutdown
     if (!m_impl) {
@@ -66,8 +59,19 @@ void LockScreen::shutdown(WaylandServer::ShutdownMenuFocus focus)
         return;
     }
 
-    // Set before the menu shows: the view picks its initial focus as it loads.
-    // A repeat request while the menu is already up only moves that focus.
+    // A generic request closes an open standalone menu. During fade-out,
+    // finish the previous dismissal before opening the menu again.
+    if (isVisible() && !m_greeterProxy->isLocked() && !m_greeterProxy->undecided()) {
+        if (focus == WaylandServer::ShutdownMenuFocus::None
+            && m_greeterProxy->showShutdownView()) {
+            m_greeterProxy->setShowShutdownView(false);
+            return;
+        }
+        if (!m_greeterProxy->showShutdownView())
+            finishDismissal();
+    }
+
+    // Explicit focus requests can still move focus in an already open menu.
     m_greeterProxy->setShutdownMenuFocus(focus);
 
     if (!isVisible())
@@ -120,7 +124,7 @@ void LockScreen::addOutput(Output *output)
     }
     item->setZ(GreeterZOrder);
 
-    connect(item, SIGNAL(hideAnimationFinished()), this, SLOT(onHideAnimationFinished()));
+    connect(item, SIGNAL(dismissalRequested()), this, SLOT(finishDismissal()));
 
     m_components.insert(
         { output, std::unique_ptr<QQuickItem, void (*)(QQuickItem *)>(item, [](QQuickItem *item) {
@@ -159,25 +163,13 @@ void LockScreen::removeOutput(Output *output)
     repositionLoginView();
 }
 
-void LockScreen::onAnimationPlayed()
+void LockScreen::finishDismissal()
 {
-    if (!m_delayTimer->isActive()) {
-        m_delayTimer->start();
-    }
-}
-
-void LockScreen::onAnimationPlayFinished()
-{
-    auto *item = qobject_cast<QQuickItem *>(sender());
-    Q_ASSERT(item);
-
-    setVisible(false);
-}
-
-void LockScreen::onHideAnimationFinished()
-{
-    if (isVisible() && !m_greeterProxy->isLocked() && !m_greeterProxy->showShutdownView())
+    if (isVisible() && !m_greeterProxy->isLocked() && !m_greeterProxy->undecided()
+        && !m_greeterProxy->showShutdownView()) {
         setVisible(false);
+        Q_EMIT unlock();
+    }
 }
 
 bool LockScreen::available() const
@@ -185,7 +177,7 @@ bool LockScreen::available() const
     return m_impl != nullptr;
 }
 
-void LockScreen::onLoginViewVisibleChanged()
+void LockScreen::updateLoginView()
 {
     if (isVisible()) {
         createLoginView();
@@ -207,8 +199,7 @@ void LockScreen::createLoginView()
         return;
     }
 
-    connect(item, SIGNAL(animationPlayed()), this, SLOT(onAnimationPlayed()));
-    connect(item, SIGNAL(animationPlayFinished()), this, SLOT(onAnimationPlayFinished()));
+    connect(item, SIGNAL(hideAnimationFinished()), this, SLOT(finishDismissal()));
 
     m_loginView = item;
     m_loginView->setZ(LoginViewZOrder);
@@ -221,6 +212,10 @@ void LockScreen::destroyLoginView()
         return;
     }
     qCDebug(lcTlShell) << "Destroying global login view for lock screen";
+    // A new menu can open before deferred deletion of the old login view.
+    // Keep the old view from receiving input or completing the new dismissal.
+    disconnect(m_loginView, nullptr, this, nullptr);
+    m_loginView->setVisible(false);
     m_loginView->deleteLater();
     m_loginView = nullptr;
 }

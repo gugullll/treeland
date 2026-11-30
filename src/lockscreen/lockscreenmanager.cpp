@@ -259,7 +259,7 @@ void LockScreenManager::showShutdownMenu(WaylandServer::ShutdownMenuFocus focus)
     }
 
     m_server->prepareLockScreenTransition(true);
-    m_lockScreen->shutdown(focus);
+    m_lockScreen->toggleShutdownMenu(focus);
 }
 
 void LockScreenManager::showSwitchUser()

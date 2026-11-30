@@ -239,8 +239,6 @@ void GreeterProxy::updateLockState(bool isLocked)
         m_failedAttempts = 0;
         Q_EMIT failedAttemptsChanged(0);
         m_isLocked = false;
-        if (m_lockScreen && m_lockScreen->isVisible())
-            Q_EMIT m_lockScreen->unlock();
         Q_EMIT lockChanged(false);
     }
     if (m_showShutdownView)

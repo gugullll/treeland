@@ -9,7 +9,7 @@ FocusScope {
     id: root
     property int state: LoginAnimation.Show
     readonly property bool powerVisible: controlAction.powerVisible
-    signal animationPlayFinished()
+    signal animationFinished()
 
     /**************/
     /* Components */
@@ -67,7 +67,7 @@ FocusScope {
             target: userInput
             anchors.fill: parent
             onStopped: {
-                root.animationPlayFinished()
+                root.animationFinished()
             }
         }
     }
@@ -193,18 +193,18 @@ FocusScope {
         }
     }
 
-    onAnimationPlayFinished: {
+    onAnimationFinished: {
         if (!GreeterProxy.isLocked) {
             root.visible = false
         }
     }
 
     function showUserView() {
-        root.animationPlayFinished.connect(root.__showUserList)
+        root.animationFinished.connect(root.__showUserList)
     }
 
     function __showUserList() {
         controlAction.showUserList()
-        root.animationPlayFinished.disconnect(root.__showUserList)
+        root.animationFinished.disconnect(root.__showUserList)
     }
 }

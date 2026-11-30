@@ -308,7 +308,7 @@ public:
     void setNoAnimation(bool noAnimation);
 
     void showLockScreen(bool switchToGreeter = true);
-    void showShutdownMenu(ShutdownMenuFocus focus = ShutdownMenuFocus::None);
+    Q_INVOKABLE void showShutdownMenu(ShutdownMenuFocus focus = ShutdownMenuFocus::None);
     void showSwitchUser();
 
     Output* getOutputAtCursor() const;

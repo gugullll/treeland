@@ -10,7 +10,12 @@ FocusScope {
     id: root
     clip: true
 
-    signal hideAnimationFinished()
+    signal dismissalRequested()
+
+    function requestDismissalIfTransparent() {
+        if (background.state === "Hide" && background.opacity === 0.0)
+            root.dismissalRequested()
+    }
 
     required property QtObject output
     required property QtObject outputItem
@@ -109,11 +114,13 @@ FocusScope {
                     WaylandServer.startLockscreen(root.output, true);
             } else {
                 WaylandServer.showDesktop(root.output)
+                // A fade-in can be canceled before opacity leaves zero. In
+                // that case there is no opacityChanged signal to finish hiding.
+                root.requestDismissalIfTransparent()
             }
         }
         onOpacityChanged: {
-            if (state === "Hide" && opacity === 0.0)
-                root.hideAnimationFinished()
+            root.requestDismissalIfTransparent()
         }
 
         WallpaperSwitcher {
@@ -146,7 +153,16 @@ FocusScope {
 
     MouseArea {
         anchors.fill: parent
-        enabled: true
+        // A transparent, dismissed background must never retain input.
+        enabled: background.state === "Show" || background.opacity > 0.0
+        onClicked: {
+            if (GreeterProxy.isLocked || GreeterProxy.undecided)
+                return
+            if (GreeterProxy.showShutdownView)
+                GreeterProxy.showShutdownView = false
+            else
+                WaylandServer.showShutdownMenu()
+        }
     }
 
 }

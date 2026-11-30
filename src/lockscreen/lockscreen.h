@@ -11,7 +11,6 @@
 #include <memory>
 
 class GreeterProxy;
-class QTimer;
 class ILockScreen;
 
 #ifdef EXT_SESSION_LOCK_V1
@@ -49,18 +48,18 @@ public:
     bool available() const;
     bool isLocked() const;
     void lock();
-    void shutdown(WaylandServer::ShutdownMenuFocus focus =
-                      WaylandServer::ShutdownMenuFocus::None);
+    void toggleShutdownMenu(WaylandServer::ShutdownMenuFocus focus =
+                                WaylandServer::ShutdownMenuFocus::None);
     void switchUser();
 
 Q_SIGNALS:
     void unlock();
 
-public Q_SLOTS:
-    void onAnimationPlayed();
-    void onAnimationPlayFinished();
-    void onHideAnimationFinished();
+private Q_SLOTS:
+    void finishDismissal();
+
 #ifdef EXT_SESSION_LOCK_V1
+public Q_SLOTS:
     void onExternalLock(WSessionLock *lock);
 
 private:
@@ -81,7 +80,7 @@ public:
     void removeOutput(Output *output) override;
 
 private:
-    void onLoginViewVisibleChanged();
+    void updateLoginView();
     void createLoginView();
     void destroyLoginView();
     void repositionLoginView();
@@ -90,7 +89,6 @@ private:
     ILockScreen *m_impl{ nullptr };
     GreeterProxy *m_greeterProxy{ nullptr };
     std::map<Output *, std::unique_ptr<QQuickItem, void (*)(QQuickItem *)>> m_components;
-    std::unique_ptr<QTimer> m_delayTimer;
 #ifdef EXT_SESSION_LOCK_V1
     std::map<WOutputItem *, std::unique_ptr<WSessionLockSurface, std::function<void(WSessionLockSurface*)>>> m_lockSurfaces;
     std::map<WOutputItem *, std::unique_ptr<QQuickItem, std::function<void(QQuickItem*)>>> m_fallbackItems;
