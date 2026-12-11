@@ -1197,6 +1197,40 @@ WSeat *WSeat::get(QInputEvent *event)
     return inputDevice ? inputDevice->seat() : nullptr;
 }
 
+void WSeat::clearPointerFocus()
+{
+    W_D(WSeat);
+    if (d->onEventObjectDestroy) {
+        disconnect(d->onEventObjectDestroy);
+        d->onEventObjectDestroy = {};
+    }
+    d->doClearPointerFocus();
+}
+
+bool WSeat::redirectPointerEvent(WSurface *target, const QPointF &localPosition, QInputEvent *event)
+{
+    W_D(WSeat);
+    if (!target || !target->mapped() || WSeat::get(event) != this)
+        return false;
+    if (wlr_seat_pointer_has_grab(handle()))
+        return false;
+
+    // Drop QtQuick's old event item along with its focus. A later normal motion
+    // can establish focus again even if Qt does not generate another HoverEnter.
+    if (d->pointerFocusEventObject || d->pointerFocusSurface() != target->handle()) {
+        clearPointerFocus();
+        wlr_seat_pointer_notify_enter(handle(), target->handle(), localPosition.x(), localPosition.y());
+    }
+    if (event->type() == QEvent::MouseMove || event->type() == QEvent::HoverMove) {
+        d->doNotifyMotion(nullptr, nullptr, localPosition, event->timestamp());
+        event->accept();
+    } else if (!sendEvent(nullptr, nullptr, nullptr, event)) {
+        return false;
+    }
+    d->doNotifyFrame();
+    return true;
+}
+
 WSurface *WSeat::pointerFocusSurface() const
 {
     W_DC(WSeat);
