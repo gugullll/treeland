@@ -37,6 +37,7 @@ struct client_connection {
 struct client_pointer_seat {
     struct wl_seat *seat;
     struct wl_pointer *pointer;
+    uint32_t capabilities;
 };
 
 struct client_seat {

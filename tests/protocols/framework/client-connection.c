@@ -128,6 +128,9 @@ int client_bind_pointer_seat(struct client_connection *connection, uint32_t vers
         client_seat_destroy(&seat);
         return 0;
     }
+    // Capability changes may arrive long after the temporary seat goes away.
+    pointer_seat->capabilities = seat.capabilities;
+    wl_seat_set_user_data(seat.seat, &pointer_seat->capabilities);
     pointer_seat->seat = seat.seat;
     pointer_seat->pointer = wl_seat_get_pointer(pointer_seat->seat);
     if (!pointer_seat->pointer) {

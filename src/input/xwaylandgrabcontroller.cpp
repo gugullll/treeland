@@ -8,6 +8,7 @@
 
 #include <wcursor.h>
 #include <wsurfaceitem.h>
+#include <wtoplevelsurface.h>
 #include <wxwaylandkeyboardgrabmanagerv1.h>
 #include <wlr_all.h>
 
@@ -18,6 +19,11 @@ XWaylandGrabController::XWaylandGrabController(InputContext *context, QObject *p
     : QObject(parent)
     , m_context(context)
 {}
+
+XWaylandGrabController::~XWaylandGrabController()
+{
+    setEnabled(false);
+}
 
 void XWaylandGrabController::releaseAll()
 {
@@ -74,18 +80,14 @@ XWaylandGrabController::SeatState &XWaylandGrabController::seatState(WSeat *seat
     return *it;
 }
 
-void XWaylandGrabController::ensureKeyboardFocus(WSeat *seat, WSurface *surface, SeatState &state)
+bool XWaylandGrabController::ensureKeyboardFocus(WSeat *seat, WSurface *surface, SeatState &state)
 {
-    if (state.keyboardTarget == surface && seat->keyboardFocusSurface() == surface)
-        return;
+    state.active = true;
     state.keyboardTarget = surface;
-    if (!state.redirectedKeyboard) {
-        // A modal transition can temporarily leave the keyboard unfocused.
-        if (seat->keyboardFocusSurface() || !state.previousFocus)
-            state.previousFocus = seat->keyboardFocusSurface();
-        state.redirectedKeyboard = true;
-    }
-    seat->setKeyboardFocusSurface(surface);
+    if (seat->grabKeyboardForSurface(surface))
+        return true;
+    releaseGrab(seat);
+    return false;
 }
 
 bool XWaylandGrabController::acceptsSeat(WSeat *seat) const
@@ -100,15 +102,22 @@ XWaylandGrabController::GrabTarget XWaylandGrabController::grabTarget(WSeat *sea
         return {};
     auto *wrapper = m_context->surface(surface);
     if (!wrapper || !wrapper->isVisible() || hasNativePointerOperation(seat)
-        || wlr_seat_keyboard_has_grab(seat->handle()))
+        || seat->hasForeignKeyboardGrab())
         return {};
+    auto *container = m_context->seatContainer(seat);
+    auto *focus = container ? container->keyboardFocusSurface() : nullptr;
+    if (focus && focus != wrapper && focus->shellSurface()) {
+        const int priority = wrapper->shellSurface() ? wrapper->shellSurface()->keyboardFocusPriority() : 0;
+        if (focus->shellSurface()->keyboardFocusPriority() > priority)
+            return {};
+    }
     return {surface, wrapper};
 }
 
 bool XWaylandGrabController::hasNativePointerOperation(WSeat *seat) const
 {
     auto *container = m_context->seatContainer(seat);
-    return seat->handle()->drag || wlr_seat_pointer_has_grab(seat->handle())
+    return seat->handle()->drag || seat->hasForeignPointerGrab()
         || (container && container->moveResizeState().surface);
 }
 
@@ -140,30 +149,15 @@ void XWaylandGrabController::updateGrab(WSeat *seat)
 void XWaylandGrabController::releaseGrab(WSeat *seat)
 {
     auto it = m_seatStates.find(seat);
-    if (it == m_seatStates.end())
+    if (it == m_seatStates.end() || !it->active)
         return;
-    const bool normal = m_context->normal();
-    if (!it->redirectedKeyboard) {
-        if (normal || !m_enabled)
-            it->previousFocus.clear();
-        return;
-    }
-    const auto state = *it;
+    it->active = false;
     it->keyboardTarget.clear();
     it->pointerTarget.clear();
-    it->redirectedKeyboard = false;
-    if (!m_enabled || normal || seat->keyboardFocusSurface() != state.keyboardTarget)
-        it->previousFocus.clear();
-    if (!seat->handle())
-        return;
-    if (state.pointerTarget && seat->pointerFocusSurface() == state.pointerTarget
-        && !wlr_seat_pointer_has_grab(seat->handle()))
-        seat->clearPointerFocus();
-    if (state.keyboardTarget && seat->keyboardFocusSurface() == state.keyboardTarget) {
-        auto *previous = state.previousFocus.data();
-        seat->setKeyboardFocusSurface(normal && previous && previous->mapped()
-                                          ? previous : nullptr);
-    }
+    const bool restore = m_enabled && m_context->normal() && m_context->ownsSeat(seat);
+    auto *container = restore ? m_context->seatContainer(seat) : nullptr;
+    auto *focus = container ? container->keyboardFocusSurface() : nullptr;
+    seat->endSurfaceGrabs(restore && (!focus || focus->isVisible()));
 }
 
 bool XWaylandGrabController::handleEvent(WSeat *seat, QInputEvent *event)
@@ -171,7 +165,7 @@ bool XWaylandGrabController::handleEvent(WSeat *seat, QInputEvent *event)
     if (!m_xwaylandGrab || !m_xwaylandGrab->hasGrabResources()) {
         // A dismissal press may outlive the last protocol resource.
         const auto it = m_seatStates.constFind(seat);
-        if (it == m_seatStates.cend() || (!it->redirectedKeyboard && !it->pressedButtons))
+        if (it == m_seatStates.cend() || (!it->active && !it->pressedButtons))
             return false;
     }
     if (!acceptsSeat(seat))
@@ -204,8 +198,8 @@ bool XWaylandGrabController::handleKeyboardEvent(WSeat *seat, QInputEvent *event
         if (auto *container = m_context->seatContainer(seat))
             container->setMetaKeyPressed(false);
     }
-    ensureKeyboardFocus(seat, surface, seatState(seat));
-    return WSeat::sendEvent(nullptr, nullptr, nullptr, event);
+    return ensureKeyboardFocus(seat, surface, seatState(seat))
+        && WSeat::sendEvent(nullptr, nullptr, nullptr, event);
 }
 
 bool XWaylandGrabController::handlePendingClick(WSeat *seat, QInputEvent *event)
@@ -262,12 +256,13 @@ bool XWaylandGrabController::handlePointerEvent(WSeat *seat, QInputEvent *event)
     auto *content = item ? item->contentItem() : nullptr;
     if (!content)
         return false;
-    ensureKeyboardFocus(seat, surface, current);
+    if (!ensureKeyboardFocus(seat, surface, current))
+        return false;
     if (seat->cursor())
         seat->cursor()->setVisible(true);
     const auto position = static_cast<QSinglePointEvent *>(event)->position();
     const auto local = content->mapFromScene(position);
-    if (!seat->redirectPointerEvent(pointerTarget, local, event))
+    if (!seat->sendGrabbedPointerEvent(pointerTarget, local, event))
         return false;
     // Focus changes and event delivery can re-enter the controller.
     auto &state = seatState(seat);

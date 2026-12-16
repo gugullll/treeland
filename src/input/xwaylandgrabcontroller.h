@@ -25,6 +25,7 @@ class XWaylandGrabController : public QObject
 public:
     XWaylandGrabController(InputContext *context, QObject *parent);
 
+    ~XWaylandGrabController() override;
     void setManager(WXWaylandKeyboardGrabManagerV1 *manager);
     void setEnabled(bool enabled);
     void syncPolicy();
@@ -48,13 +49,12 @@ private:
 
     struct SeatState {
         QPointer<WSurface> keyboardTarget;
-        QPointer<WSurface> previousFocus;
         QPointer<WSurface> pointerTarget;
-        bool redirectedKeyboard = false;
+        bool active = false;
         Qt::MouseButtons pressedButtons = Qt::NoButton;
     };
     SeatState &seatState(WSeat *seat);
-    void ensureKeyboardFocus(WSeat *seat, WSurface *surface, SeatState &state);
+    bool ensureKeyboardFocus(WSeat *seat, WSurface *surface, SeatState &state);
 
     InputContext *const m_context;
     bool m_enabled = false;

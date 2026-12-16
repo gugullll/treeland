@@ -12,6 +12,8 @@ extern void grab_test_button(void *);
 extern void grab_test_click_frame(void *);
 extern void grab_test_wheel(void *);
 extern void grab_test_state(void *);
+extern void grab_test_competing_focus(void *);
+extern void grab_test_ownership(void *);
 extern void grab_test_enable(void *);
 extern void grab_test_modal(void *);
 extern void grab_test_switch_session(void *);
@@ -189,6 +191,9 @@ int protocol_test_run(const char *socket_name)
     CHECK(invoke_on_server_thread(grab_test_motion, NULL));
     CHECK(wait_rendered_frame(&b, target.surface));
     CHECK(wl_display_roundtrip(a.display) >= 0);
+    // Ownership bits: keyboard 1, pointer 2, foreign pointer 4, foreign keyboard 8.
+    CHECK(invoke_on_server_thread(grab_test_ownership, &state) && state == 3);
+    CHECK(invoke_on_server_thread(grab_test_competing_focus, &state) && state);
     const unsigned beforeClick = ea.frames;
     CHECK(invoke_on_server_thread(grab_test_click_frame, NULL));
     CHECK(wl_display_roundtrip(a.display) >= 0);
@@ -249,8 +254,10 @@ int protocol_test_run(const char *socket_name)
     CHECK(wl_display_roundtrip(a.display) >= 0);
     CHECK(invoke_on_server_thread(grab_test_motion, NULL));
     CHECK(wl_display_roundtrip(a.display) >= 0);
+    CHECK(invoke_on_server_thread(grab_test_ownership, &state) && state == 3);
     const unsigned modalLeaves = ea.leaves;
     CHECK(invoke_on_server_thread(grab_test_modal, &enabled));
+    CHECK(invoke_on_server_thread(grab_test_ownership, &state) && state == 0);
     CHECK(invoke_on_server_thread(grab_test_state, &state) && state == -1);
     CHECK(wl_display_roundtrip(a.display) >= 0 && ea.leaves == modalLeaves + 1);
     CHECK(invoke_on_server_thread(grab_test_modal, &disabled));
@@ -280,6 +287,7 @@ int protocol_test_run(const char *socket_name)
     CHECK(invoke_on_server_thread(grab_test_motion, NULL));
     // A native enter may reset the button count. Only require motion here.
     CHECK(invoke_on_server_thread(grab_test_native_state, &state) && state >= 0);
+    CHECK(invoke_on_server_thread(grab_test_ownership, &state) && state == 6);
     CHECK(invoke_on_server_thread(grab_test_button, &released));
     CHECK(invoke_on_server_thread(grab_test_native_state, &state) && state == 0);
     CHECK(invoke_on_server_thread(grab_test_pointer_grab, &disabled));
@@ -325,6 +333,12 @@ int protocol_test_run(const char *socket_name)
     CHECK(invoke_on_server_thread(grab_test_button, &pressed));
     CHECK(wl_display_roundtrip(b.display) >= 0 && eb.presses == afterPresses + 2);
     CHECK(invoke_on_server_thread(grab_test_switch_session, &state) && state);
+    CHECK(wl_display_roundtrip(b.display) >= 0);
+    CHECK(pb.capabilities & WL_SEAT_CAPABILITY_POINTER);
+    wl_pointer_destroy(pb.pointer);
+    pb.pointer = wl_seat_get_pointer(pb.seat);
+    CHECK(pb.pointer && wl_pointer_add_listener(pb.pointer, &listener, &eb) == 0);
+    CHECK(wl_display_roundtrip(b.display) >= 0);
     zwp_xwayland_keyboard_grab_v1_destroy(grab);
     zwp_xwayland_keyboard_grab_manager_v1_destroy(other);
     CHECK(wl_display_roundtrip(b.display) >= 0);

@@ -16,6 +16,7 @@
 #include <winputdevice.h>
 #include <wcursor.h>
 #include <woutputlayout.h>
+#include <wsurface.h>
 #include <wsurfaceitem.h>
 #include <wxwaylandkeyboardgrabmanagerv1.h>
 #include <wlr_all.h>
@@ -135,11 +136,32 @@ extern "C" void grab_test_wheel(void *)
     wl_signal_emit_mutable(&device->events.frame, device);
 }
 
+extern "C" void grab_test_competing_focus(void *data)
+{
+    auto *seat = WaylandServer::instance()->seat();
+    auto *target = manager->grabSurface(seat);
+    auto *native = seat->handle();
+    wlr_seat_keyboard_notify_clear_focus(native);
+    wlr_seat_pointer_notify_enter(native, windows[1]->surface()->handle(), 0, 0);
+    *static_cast<int *>(data) = target && native->keyboard_state.focused_surface == target->handle()
+        && native->pointer_state.focused_surface == target->handle();
+}
+
+extern "C" void grab_test_ownership(void *data)
+{
+    auto *seat = WaylandServer::instance()->seat();
+    auto *native = seat->handle();
+    *static_cast<int *>(data) = (wlr_seat_keyboard_has_grab(native) ? 1 : 0)
+        | (wlr_seat_pointer_has_grab(native) ? 2 : 0)
+        | (seat->hasForeignPointerGrab() ? 4 : 0)
+        | (seat->hasForeignKeyboardGrab() ? 8 : 0);
+}
+
 extern "C" void grab_test_state(void *data)
 {
     auto *seat = WaylandServer::instance()->seat();
     auto *surface = manager->grabSurface(seat);
-    *static_cast<int *>(data) = surface ? (seat->keyboardFocusSurface() == surface ? 1 : -1) : 0;
+    *static_cast<int *>(data) = surface ? (seat->handle()->keyboard_state.focused_surface == surface->handle() ? 1 : -1) : 0;
 }
 
 extern "C" void grab_test_modal(void *data)
@@ -169,6 +191,9 @@ extern "C" void grab_test_switch_session(void *data)
     if (!other || other == original)
         return;
     sessions->updateActiveUserSession(other->username(), other->id());
+    // The fixture pointer is attached directly, not owned by the backend.
+    if (other->isActive() && !pointer())
+        attach_test_pointer_device(server);
     const bool switched = other->isActive() && !original->isActive() && pointer()
         && server->seat() != oldSeat && !oldSeat->pointerFocusSurface()
         && !oldSeat->handle()->pointer_state.button_count;
@@ -213,8 +238,8 @@ extern "C" void grab_test_native_state(void *data)
 
 extern "C" void grab_test_target_has_keyboard_focus(void *data)
 {
-    *static_cast<int *>(data) = WaylandServer::instance()->seat()->keyboardFocusSurface()
-        == windows[1]->surface();
+    *static_cast<int *>(data) = WaylandServer::instance()->seat()->handle()->keyboard_state.focused_surface
+        == windows[1]->surface()->handle();
 }
 
 extern "C" void grab_test_create_foreign_seat(void *)

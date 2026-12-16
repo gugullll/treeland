@@ -92,9 +92,13 @@ public:
 
     WSurface *pointerFocusSurface() const;
 
-    // Explicit compositor routing, before QtQuick hit testing. Coordinates are
-    // in the target's surface space and may lie outside its input region.
-    bool redirectPointerEvent(WSurface *target, const QPointF &localPosition, QInputEvent *event);
+    // Grabs owned by this seat never replace a drag, popup or IME grab.
+    bool hasForeignPointerGrab() const;
+    bool hasForeignKeyboardGrab() const;
+    bool grabKeyboardForSurface(WSurface *target);
+    void endSurfaceGrabs(bool restoreFocus);
+    // The first routed event supplies the surface-local coordinates for enter.
+    bool sendGrabbedPointerEvent(WSurface *target, const QPointF &localPosition, QInputEvent *event);
     void clearPointerFocus();
 
     void setKeyboardFocusSurface(WSurface *surface);

@@ -154,6 +154,8 @@ public:
 
     inline bool doNotifyMotion(WSurface *target, QObject *eventObject, QPointF localPos, uint32_t timestamp) {
         if (target) {
+            if (handle()->pointer_state.grab == &pointerGrab)
+                return false;
             if (redirectedPointerSurface && pointerFocusSurface() == redirectedPointerSurface->handle()
                 && !pointerFocusEventObject && eventObject) {
                 // Explicit routing can leave focus without a QtQuick owner.
@@ -196,6 +198,8 @@ public:
         wlr_seat_pointer_notify_frame(handle());
     }
     inline bool doEnter(WSurface *surface, QObject *eventObject, const QPointF &position) {
+        if (handle()->pointer_state.grab == &pointerGrab)
+            return false;
         // doEnter be called from QEvent::HoverEnter is normal,
         // but doNotifyMotion will call doEnter too,
         // so should compare pointerFocusEventObject and eventObject early
@@ -427,7 +431,32 @@ public:
     QPointer<WSeatEventFilter> eventFilter;
     QPointer<QWindow> focusWindow;
     QPointer<QObject> pointerFocusEventObject;
+    // wlroots stores these addresses until end_grab or replacement. Keep them
+    // on the seat, independent of controller lifetime and QHash reallocations.
+    wlr_seat_pointer_grab pointerGrab{};
+    wlr_seat_keyboard_grab keyboardGrab{};
+    wlr_pointer_grab_interface pointerInterface{};
+    wlr_keyboard_grab_interface keyboardInterface{};
+    QPointer<WSurface> grabbedKeyboardSurface;
     QPointer<WSurface> redirectedPointerSurface;
+
+    static void pointerEnter(wlr_seat_pointer_grab *grab, wlr_surface *surface, double x, double y)
+    {
+        auto *self = static_cast<WSeatPrivate *>(grab->data);
+        if (self->redirectedPointerSurface && self->redirectedPointerSurface->handle() == surface)
+            wlr_seat_pointer_enter(grab->seat, surface, x, y);
+    }
+
+    static void keyboardEnter(wlr_seat_keyboard_grab *grab, wlr_surface *surface,
+                              const uint32_t *keys, size_t count, const wlr_keyboard_modifiers *mods)
+    {
+        auto *self = static_cast<WSeatPrivate *>(grab->data);
+        if (self->grabbedKeyboardSurface && self->grabbedKeyboardSurface->handle() == surface)
+            wlr_seat_keyboard_enter(grab->seat, surface, keys, count, mods);
+    }
+
+    static void keepKeyboardFocus(wlr_seat_keyboard_grab *) {}
+
     QPointer<WSurface> m_keyboardFocusSurface;
     // Evdev keycodes whose press was consumed by shortcut handling;
     // see WSeat::addFilteredKey().
@@ -1229,21 +1258,102 @@ void WSeat::clearPointerFocus()
     d->doClearPointerFocus();
 }
 
-bool WSeat::redirectPointerEvent(WSurface *target, const QPointF &localPosition, QInputEvent *event)
+bool WSeat::hasForeignPointerGrab() const
+{
+    W_DC(WSeat);
+    return handle()->pointer_state.grab != &d->pointerGrab && wlr_seat_pointer_has_grab(handle());
+}
+
+bool WSeat::hasForeignKeyboardGrab() const
+{
+    W_DC(WSeat);
+    return handle()->keyboard_state.grab != &d->keyboardGrab && wlr_seat_keyboard_has_grab(handle());
+}
+
+bool WSeat::grabKeyboardForSurface(WSurface *target)
+{
+    W_D(WSeat);
+    if (!target || !target->mapped() || !isValid() || handle()->drag
+        || hasForeignKeyboardGrab() || hasForeignPointerGrab())
+        return false;
+    const bool start = handle()->keyboard_state.grab != &d->keyboardGrab;
+    if (!start && d->grabbedKeyboardSurface == target && d->keyboardFocusSurface() == target->handle())
+        return true;
+
+    d->grabbedKeyboardSurface = target;
+    if (start) {
+        // Keep wlroots' key and modifier delivery. Only focus policy changes.
+        d->keyboardInterface = *handle()->keyboard_state.default_grab->interface;
+        d->keyboardInterface.enter = WSeatPrivate::keyboardEnter;
+        d->keyboardInterface.clear_focus = WSeatPrivate::keepKeyboardFocus;
+        d->keyboardGrab.interface = &d->keyboardInterface;
+        d->keyboardGrab.data = d;
+        wlr_seat_keyboard_start_grab(handle(), &d->keyboardGrab);
+    }
+    if (handle()->keyboard_state.grab != &d->keyboardGrab)
+        return false;
+    // Leave the normal focus request intact for restoration after the grab.
+    d->doSetKeyboardFocus(target->handle());
+    Q_EMIT keyboardFocusSurfaceChanged();
+    return handle()->keyboard_state.grab == &d->keyboardGrab
+        && d->grabbedKeyboardSurface == target && d->keyboardFocusSurface() == target->handle();
+}
+
+void WSeat::endSurfaceGrabs(bool restoreFocus)
+{
+    W_D(WSeat);
+    if (!handle())
+        return;
+    if (handle()->pointer_state.grab == &d->pointerGrab)
+        wlr_seat_pointer_end_grab(handle());
+    if (!wlr_seat_pointer_has_grab(handle()) && d->redirectedPointerSurface
+        && pointerFocusSurface() == d->redirectedPointerSurface)
+        clearPointerFocus();
+
+    const bool owned = handle()->keyboard_state.grab == &d->keyboardGrab;
+    if (!owned && !d->grabbedKeyboardSurface)
+        return;
+    d->grabbedKeyboardSurface.clear();
+    if (owned)
+        wlr_seat_keyboard_end_grab(handle());
+    if (!wlr_seat_keyboard_has_grab(handle())) {
+        auto *normal = d->m_keyboardFocusSurface.data();
+        d->doSetKeyboardFocus(restoreFocus && normal && normal->mapped() ? normal->handle() : nullptr);
+    }
+    Q_EMIT keyboardFocusSurfaceChanged();
+}
+
+bool WSeat::sendGrabbedPointerEvent(WSurface *target, const QPointF &localPosition, QInputEvent *event)
 {
     W_D(WSeat);
     if (!target || !target->mapped() || WSeat::get(event) != this)
         return false;
-    if (wlr_seat_pointer_has_grab(handle()))
+    if (handle()->drag || hasForeignPointerGrab() || handle()->keyboard_state.grab != &d->keyboardGrab)
         return false;
+    if (handle()->pointer_state.grab != &d->pointerGrab) {
+        if (handle()->pointer_state.button_count)
+            return false;
+        d->pointerInterface = *handle()->pointer_state.default_grab->interface;
+        d->pointerInterface.enter = WSeatPrivate::pointerEnter;
+        d->pointerGrab.interface = &d->pointerInterface;
+        d->pointerGrab.data = d;
+        wlr_seat_pointer_start_grab(handle(), &d->pointerGrab);
+        if (handle()->pointer_state.grab != &d->pointerGrab)
+            return false;
+    }
 
     // Drop QtQuick's old event item along with its focus. A later normal motion
     // can establish focus again even if Qt does not generate another HoverEnter.
-    if (d->pointerFocusEventObject || d->pointerFocusSurface() != target->handle()) {
+    if (d->pointerFocusEventObject || d->redirectedPointerSurface != target
+        || d->pointerFocusSurface() != target->handle()) {
         clearPointerFocus();
+        if (handle()->pointer_state.grab != &d->pointerGrab)
+            return false;
+        d->redirectedPointerSurface = target;
         wlr_seat_pointer_notify_enter(handle(), target->handle(), localPosition.x(), localPosition.y());
+        if (d->pointerFocusSurface() != target->handle())
+            return false;
     }
-    d->redirectedPointerSurface = target;
     if (event->type() == QEvent::MouseMove || event->type() == QEvent::HoverMove) {
         d->doNotifyMotion(nullptr, nullptr, localPosition, event->timestamp());
         event->accept();
@@ -1266,8 +1376,13 @@ void WSeat::setKeyboardFocusSurface(WSurface *surface)
 {
     W_D(WSeat);
 
-    if (d->m_keyboardFocusSurface == surface)
+    if (d->m_keyboardFocusSurface == surface
+        && (!isValid() || d->keyboardFocusSurface() == (surface ? surface->handle() : nullptr)))
         return;
+    if (isValid() && handle()->keyboard_state.grab == &d->keyboardGrab) {
+        d->m_keyboardFocusSurface = surface;
+        return;
+    }
 
     if (!keyboard() && d->groupkeyboardDevice) {
         qCWarning(lcWlSeat, "WSeat: seat keyboard is NULL in setKeyboardFocusSurface, restoring group keyboard");
@@ -1284,6 +1399,8 @@ void WSeat::setKeyboardFocusSurface(WSurface *surface)
 WSurface *WSeat::keyboardFocusSurface() const
 {
     W_DC(WSeat);
+    if (isValid() && handle()->keyboard_state.grab == &d->keyboardGrab)
+        return d->grabbedKeyboardSurface;
     return d->m_keyboardFocusSurface;
 }
 
@@ -1847,6 +1964,7 @@ void WSeat::create(WServer *server)
 
 void WSeat::destroy(WServer *)
 {
+    endSurfaceGrabs(false);
     W_D(WSeat);
 
     // Device key/modifiers listeners were owned by this seat and already
@@ -1987,7 +2105,7 @@ bool WSeat::filterUnacceptedEvent(QWindow *targetWindow, QInputEvent *event)
     W_D(WSeat);
 
     switch (event->type()) {
-    // Maybe this seat has grabbed in wlroots, should send these events to graber.
+    // Surface grabs are routed earlier with target-local coordinates.
     case QEvent::MouseButtonPress: Q_FALLTHROUGH();
     case QEvent::MouseButtonRelease: Q_FALLTHROUGH();
     case QEvent::MouseMove:
@@ -1995,12 +2113,12 @@ bool WSeat::filterUnacceptedEvent(QWindow *targetWindow, QInputEvent *event)
             return false;
         Q_FALLTHROUGH();
     case QEvent::HoverMove:
-        if (wlr_seat_pointer_has_grab(d->handle()))
+        if (hasForeignPointerGrab())
             return sendEvent(nullptr, nullptr, nullptr, event);
         break;
     case QEvent::KeyPress: Q_FALLTHROUGH();
     case QEvent::KeyRelease:
-        if (wlr_seat_keyboard_has_grab(d->handle()))
+        if (hasForeignKeyboardGrab())
             return sendEvent(nullptr, nullptr, nullptr, event);
         break;
         // TODO: Must send the touch events to touch grabber, but the touch
